@@ -96,57 +96,70 @@ const lsSet=(k,v)=>{
   return false;
 };
 const S=SUPABASE_URL+'/rest/v1/reader_state';
+const A=SUPABASE_URL+'/rest/v1/accounts';
 const ftimeout=(u,o={},ms=12000)=>{const c=new AbortController(),tm=setTimeout(()=>c.abort(),ms);return fetch(u,{...o,signal:c.signal}).finally(()=>clearTimeout(tm));};
-let ST={};try{ST=JSON.parse(localStorage.getItem('stCache')||'{}')}catch(e){}
-const stSave=()=>{lsSet('stCache',JSON.stringify(ST));};
+let ST={},PEND={},ACC=null;
+const stSave=()=>{if(ACC)lsSet('stCache:'+ACC,JSON.stringify(ST));};
 // PEND：尚未成功送到雲端的欄位（存在本機，重新開啟網頁也會繼續重試）；TOUCH：本次開啟後本機改過的時間
-let PEND={};try{PEND=JSON.parse(localStorage.getItem('stPend')||'{}')}catch(e){}
-const pendSave=()=>{lsSet('stPend',JSON.stringify(PEND));};
+const pendSave=()=>{if(ACC)lsSet('stPend:'+ACC,JSON.stringify(PEND));};
 const TOUCH={};let lastSt=0,noteOk=true,flushing=false,again=false,flushP=null;
-async function sendItems(items){
-  const rows=items.map(({id,fs})=>{const r={chapter_id:id};fs.forEach(k=>{r[k]=k==='note'?((ST[id]&&ST[id].note)||''):!!(ST[id]&&ST[id][k]);});return r;});
+// 切換帳號：讀取該帳號自己的已讀／最愛（舊版沒分帳號的本機紀錄歸給 9999）
+function useAcc(pw){
+  ACC=pw;
+  const rd=k=>{let raw=null;try{raw=localStorage.getItem(k+':'+pw);if(raw===null&&pw==='9999')raw=localStorage.getItem(k);}catch(e){}try{return raw?JSON.parse(raw):{};}catch(e){return {};}};
+  ST=rd('stCache');PEND=rd('stPend');lastSt=0;
+  Object.keys(TOUCH).forEach(k=>delete TOUCH[k]);
+}
+async function sendItems(items,acc,pend,cur){
+  const val=(id,k)=>{const s=cur()[id];return k==='note'?((s&&s.note)||''):!!(s&&s[k]);};
+  const rows=items.map(({id,fs})=>{const r={account:acc,chapter_id:id};fs.forEach(k=>{r[k]=val(id,k);});return r;});
   let r;
-  try{r=await ftimeout(S,{method:'POST',headers:{...HDR,Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(rows)});}
+  try{r=await ftimeout(S+'?on_conflict=account,chapter_id',{method:'POST',headers:{...HDR,Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(rows)});}
   catch(e){return false;}
   if(r.ok){
-    items.forEach(({id,fs},i)=>{fs.forEach(k=>{if(PEND[id]&&rows[i][k]===(k==='note'?((ST[id]&&ST[id].note)||''):!!(ST[id]&&ST[id][k])))delete PEND[id][k];});if(PEND[id]&&!Object.keys(PEND[id]).length)delete PEND[id];});
+    items.forEach(({id,fs},i)=>{fs.forEach(k=>{if(pend[id]&&rows[i][k]===val(id,k))delete pend[id][k];});if(pend[id]&&!Object.keys(pend[id]).length)delete pend[id];});
     return true;
   }
-  if(r.status===409){ // 話數已不存在（外鍵不成立），永遠送不出去，放棄
-    if(items.length>1){let ok=true;for(const it of items)ok=(await sendItems([it]))&&ok;return ok;}
-    delete PEND[items[0].id];return true;
+  if(r.status===409){ // 話數或帳號已不存在（外鍵不成立），永遠送不出去，放棄
+    if(items.length>1){let ok=true;for(const it of items)ok=(await sendItems([it],acc,pend,cur))&&ok;return ok;}
+    delete pend[items[0].id];return true;
   }
   if(r.status===400&&items[0].fs.includes('note')&&noteOk){noteOk=false;again=true;}
   return false;
 }
 function stFlush(){
+  if(!ACC)return Promise.resolve(true);
   if(flushing){again=true;return flushP;}
   flushing=true;
+  const acc=ACC,pend=PEND,st=ST,cur=()=>ACC===acc?ST:st;
   flushP=(async()=>{
     let ok=true;
     try{
       do{
         again=false;ok=true;
         const groups={};
-        Object.keys(PEND).forEach(id=>{
-          const fs=Object.keys(PEND[id]).filter(k=>k!=='note'||noteOk);
-          if(fs.length)(groups[fs.slice().sort().join(',')]=groups[fs.slice().sort().join(',')]||[]).push({id,fs});
+        Object.keys(pend).forEach(id=>{
+          const fs=Object.keys(pend[id]).filter(k=>k!=='note'||noteOk);
+          if(fs.length){const key=fs.slice().sort().join(',');(groups[key]=groups[key]||[]).push({id,fs});}
         });
-        for(const k in groups)ok=(await sendItems(groups[k]))&&ok;
-        pendSave();
+        for(const k in groups)ok=(await sendItems(groups[k],acc,pend,cur))&&ok;
+        lsSet('stPend:'+acc,JSON.stringify(pend));
       }while(again);
-    }finally{flushing=false;}
+    }finally{flushing=false;if(ACC&&ACC!==acc)setTimeout(stFlush,0);}
     return ok;
   })();
   return flushP;
 }
 async function stLoad(force){
+  if(!ACC)return;
   if(!force&&Date.now()-lastSt<ST_TTL)return;
-  const t0=Date.now();
+  const acc=ACC,t0=Date.now();
   try{
-    const r=await ftimeout(S+'?select=*',{headers:HDR});
+    const r=await ftimeout(S+'?select=*&account=eq.'+encodeURIComponent(acc),{headers:HDR});
     if(!r.ok)throw new Error(r.status);
-    const cloud={};(await r.json()).forEach(x=>{cloud[x.chapter_id]=x;});
+    const rows=await r.json();
+    if(ACC!==acc)return;
+    const cloud={};rows.forEach(x=>{cloud[x.chapter_id]=x;});
     const known=new Set((cacheGet()||[]).map(c=>c.id));
     const m={};let heal=false;
     new Set([...Object.keys(cloud),...Object.keys(ST)]).forEach(id=>{
@@ -177,6 +190,39 @@ const hSet=(id,h,v)=>{lsSet('h:'+id,JSON.stringify({h,t:Date.now(),v:v||null}));
 const hOk=(x,v)=>!!x&&!!x.h&&(v?(x.v===v||(!x.v&&Date.now()-x.t<NOVER_TTL)):Date.now()-x.t<NOVER_TTL);
 const db={
   err:null,
+  async accounts(){
+    try{
+      const q=cols=>ftimeout(A+'?select='+cols+'&order=created_at.asc',{headers:HDR});
+      let r=await q('pw,name,role');
+      if(r.status===400)r=await q('pw,name'); // 尚未建立 role 欄位時的備援
+      if(!r.ok)throw new Error(r.status);
+      return await r.json();
+    }catch(e){console.error(e);return null;}
+  },
+  async accRole(pw){ // 回傳 'admin'｜'reader'｜false（沒有這個帳號）｜null（連線失敗）
+    try{
+      const q=cols=>ftimeout(A+'?pw=eq.'+encodeURIComponent(pw)+'&select='+cols,{headers:HDR},8000);
+      let r=await q('pw,role');
+      if(r.status===400)r=await q('pw');
+      if(!r.ok)throw new Error(r.status);
+      const a=await r.json();
+      if(!a.length)return false;
+      return a[0].role==='admin'?'admin':'reader';
+    }catch(e){console.error(e);return null;}
+  },
+  async accAdd(pw,name,role){
+    try{
+      const p=b=>ftimeout(A,{method:'POST',headers:{...HDR,Prefer:'return=minimal'},body:JSON.stringify(b)});
+      let r=await p({pw,name,role});
+      if(r.status===400&&role==='reader')r=await p({pw,name});
+      if(r.status===409)return 'dup';
+      if(!r.ok)throw new Error(r.status);return true;
+    }catch(e){console.error(e);return false;}
+  },
+  async accDel(pw){
+    try{const r=await ftimeout(A+'?pw=eq.'+encodeURIComponent(pw),{method:'DELETE',headers:HDR});if(!r.ok)throw new Error(r.status);try{localStorage.removeItem('accOK:'+pw);}catch(e){}return true;}
+    catch(e){console.error(e);return false;}
+  },
   async list(force){
     const c=cacheGet(),tm=+(localStorage.getItem('chTime')||0);
     if(!force&&c&&c.length&&Date.now()-tm<LIST_TTL)return c;
@@ -237,7 +283,7 @@ const favToggle=id=>{const on=!(ST[id]&&ST[id].fav);stSet(id,{fav:on});return on
 // 一次性：把這台裝置舊的本機「已讀／最愛」搬到雲端
 async function migrate(all){
   try{
-    if(localStorage.getItem('stMigrated')||!all.length)return;
+    if(ACC!=='9999'||localStorage.getItem('stMigrated')||!all.length)return;
     const ids=new Set(all.map(c=>c.id));
     JSON.parse(localStorage.getItem('readDone')||'[]').forEach(id=>{if(ids.has(id))stMark(id,{done:true});});
     JSON.parse(localStorage.getItem('favs')||'[]').forEach(id=>{if(ids.has(id))stMark(id,{fav:true});});
@@ -302,9 +348,11 @@ const sortEp=(a,b)=>{
 const epLabel=ep=>/^[\d.\-\s]+$/.test(String(ep))?'第 '+String(ep).trim()+' 話':String(ep);
 
 // ===== 頁面導覽（讓手機系統的「上一頁」對應網頁內的上一頁）=====
-let ALL=[],histOK=true,NAV=0,FRESH=false,CUR=null;const OPEN=new Set(),KEEP={on:false,book:''},FILTER={};
+let ALL=[],histOK=true,NAV=0,FRESH=false,CUR=null,LOGINMSG='',ISADMIN=false;const OPEN=new Set(),KEEP={on:false,book:''},FILTER={};
 const show=v=>{
   NAV++;CUR=v;
+  if(['front','chapters','reader'].includes(v.n)&&!ACC){login();return;}
+  if(v.n==='admin'&&!ISADMIN){login();return;}
   const m=document.getElementById('nm');if(m)m.remove();
   if(v.n==='admin')admin();
   else if(v.n==='front')front();
@@ -321,13 +369,43 @@ window.addEventListener('popstate',e=>show(e.state||{n:'login'}));
 
 // ===== 密碼頁 =====
 function login(){
+  ISADMIN=false;
   app.innerHTML=`<div class="center"><p style="color:var(--sub)">請輸入密碼</p>
   <input id="pw" type="password" inputmode="numeric" autocomplete="off" placeholder="密碼">
   <div class="err" id="err"></div><button id="go">進入</button></div>`;
-  const enter=()=>{
-    const v=document.getElementById('pw').value;
-    if(v==='7777')go({n:'admin'});else if(v==='9999'){FRESH=true;go({n:'front'});}
-    else{document.getElementById('err').textContent='密碼錯誤';}
+  const err=m=>{document.getElementById('err').textContent=m;};
+  err(LOGINMSG);LOGINMSG='';
+  const start=v=>{useAcc(v);FRESH=true;go({n:'front'});};
+  const enterAs=(v,role)=>{if(role==='admin'){ISADMIN=true;go({n:'admin'});}else start(v);};
+  const enter=async()=>{
+    const btn=document.getElementById('go');
+    const v=document.getElementById('pw').value.trim();
+    if(!v){err('請輸入密碼');return;}
+    if(btn.disabled)return;
+    const okKey='accOK:'+v;
+    let cached=null;try{cached=localStorage.getItem(okKey);}catch(e){}
+    if(cached){ // 之前驗證過：直接進入，背景再確認帳號還在、身分沒變
+      const role=cached==='admin'?'admin':'reader';
+      enterAs(v,role);
+      db.accRole(v).then(r=>{
+        if(r===null)return; // 連不上就先沿用
+        if(r===false||r!==role){
+          try{localStorage.removeItem(okKey);}catch(e){}
+          if(role==='admin'?ISADMIN:ACC===v){
+            ISADMIN=false;if(role!=='admin'){ACC=null;ST={};PEND={};}
+            LOGINMSG='此帳號已不存在或身分已變更';go({n:'login'},'replace');
+          }
+        }
+      });
+      return;
+    }
+    btn.disabled=true;btn.textContent='驗證中…';err('');
+    const r=await db.accRole(v);
+    btn.disabled=false;btn.textContent='進入';
+    if(r==='admin'||r==='reader'){try{localStorage.setItem(okKey,r);}catch(e){}enterAs(v,r);}
+    else if(r===null&&v==='9999')start(v); // 內建預設閱讀帳號：連不上帳號表時仍可進入
+    else if(r===null)err('無法連線，請稍後再試');
+    else err('密碼錯誤');
   };
   document.getElementById('go').onclick=enter;
   document.getElementById('pw').onkeydown=e=>{if(e.key==='Enter')enter();};
@@ -348,7 +426,16 @@ async function admin(){
     <button class="big" id="add">新增</button>
     <button class="big ghost hide" id="cancel" style="margin-top:0">取消編輯</button>
   </div>
-  <h2>現有書單</h2><div id="lib"></div>`;
+  <h2>現有書單</h2><div id="lib"></div>
+  <h2>帳號管理</h2>
+  <div class="card">
+    <div id="acclist"></div>
+    <label>新增帳號（密碼）</label><input id="npw" placeholder="密碼" autocomplete="off">
+    <label>名稱（選填，方便你辨識是誰）</label><input id="nname" placeholder="例如：小明" autocomplete="off">
+    <div class="err" id="amsg"></div>
+    <button class="big" id="aadd" style="margin-bottom:0">新增帳號</button>
+    <div style="font-size:13px;color:var(--sub);margin-top:8px">每個帳號有自己獨立的已讀、最愛與備註，刪除帳號時會一併刪除。後台只有管理員密碼可以進入。</div>
+  </div>`;
   const sel=document.getElementById('bsel'),cus=document.getElementById('bcustom'),ed=document.getElementById('editor'),lib=document.getElementById('lib');
   const fill=all=>{
     ALL=all;
@@ -447,6 +534,39 @@ async function admin(){
   const kp=document.getElementById('keep');kp.checked=KEEP.on;kp.onchange=()=>{KEEP.on=kp.checked;};
   applyKeep();
   if(KEEP.on&&KEEP.book&&sel.value===KEEP.book)document.getElementById('ep').focus();
+  const renderAcc=async()=>{
+    const box=document.getElementById('acclist');
+    const list=await db.accounts();
+    if(!box||!document.body.contains(box))return;
+    if(!list){box.innerHTML='<div class="err">無法讀取帳號清單（請確認已在 Supabase 建立帳號表）</div>';return;}
+    box.innerHTML='';
+    list.forEach(a=>{
+      const isAdm=a.role==='admin',protect=a.pw==='9999'||isAdm;
+      const tag=isAdm?'管理員':(a.pw==='9999'?'預設帳號':'');
+      const r=document.createElement('div');r.className='row';
+      r.innerHTML=`<span>${esc(a.name||'（未命名）')}　<span style="color:var(--sub)">密碼 ${esc(a.pw)}</span></span><span class="btns"><span class="cnt" style="align-self:center">${tag}</span>${protect?'':'<button class="del">刪除</button>'}</span>`;
+      const b=r.querySelector('.del');
+      if(b){let armed=false;b.onclick=async()=>{
+        if(!armed){armed=true;b.textContent='確定刪除？';b.style.background='#c0504d';b.style.color='#fff';setTimeout(()=>{armed=false;b.textContent='刪除';b.style.background='';b.style.color='';},3000);return;}
+        if(await db.accDel(a.pw))renderAcc();else document.getElementById('amsg').textContent='刪除失敗，請稍後再試';
+      };}
+      box.appendChild(r);
+    });
+  };
+  document.getElementById('aadd').onclick=async()=>{
+    const am=document.getElementById('amsg'),pw=document.getElementById('npw').value.trim(),nm=document.getElementById('nname').value.trim();
+    am.textContent='';
+    if(!pw){am.textContent='請輸入密碼';return;}
+    if(pw.length>32){am.textContent='密碼太長了';return;}
+    const ab=document.getElementById('aadd');ab.disabled=true;
+    const res=await db.accAdd(pw,nm,'reader');
+    ab.disabled=false;
+    if(res==='dup'){am.textContent='這組密碼已經有人使用';return;}
+    if(!res){am.textContent='新增失敗，請檢查網路或確認已建立帳號表';return;}
+    document.getElementById('npw').value='';document.getElementById('nname').value='';
+    renderAcc();
+  };
+  renderAcc();
   const t=NAV;
   const all=await db.list(true);
   if(t===NAV){fill(all);applyKeep();if(db.err)lib.insertAdjacentHTML('afterbegin',errBanner());}else ALL=all;
