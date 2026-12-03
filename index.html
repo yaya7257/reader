@@ -98,6 +98,21 @@ const lsSet=(k,v)=>{
 const S=SUPABASE_URL+'/rest/v1/reader_state';
 const A=SUPABASE_URL+'/rest/v1/accounts';
 const ftimeout=(u,o={},ms=12000)=>{const c=new AbortController(),tm=setTimeout(()=>c.abort(),ms);return fetch(u,{...o,signal:c.signal}).finally(()=>clearTimeout(tm));};
+// 一頁一頁抓完：Supabase 預設一次最多只回傳 1000 筆，超過的（最新上傳的）會被截掉，所以要分頁
+async function pageAll(url,size=1000){
+  let rows=[],off=0;
+  for(let g=0;g<500;g++){
+    const r=await ftimeout(url+(url.includes('?')?'&':'?')+'limit='+size+'&offset='+off,{headers:{...HDR,Prefer:'count=exact'}});
+    if(!r.ok)return {ok:false,status:r.status,rows:[]};
+    const part=await r.json();
+    if(!Array.isArray(part)||!part.length)break;
+    rows=rows.concat(part);off+=part.length;
+    let total=null;
+    try{const cr=r.headers&&r.headers.get('content-range'),t=cr&&cr.split('/')[1];if(t&&t!=='*')total=parseInt(t,10);}catch(e){}
+    if(total!==null&&off>=total)break;
+  }
+  return {ok:true,status:200,rows};
+}
 let ST={},PEND={},ACC=null;
 const stSave=()=>{if(ACC)lsSet('stCache:'+ACC,JSON.stringify(ST));};
 // PEND：尚未成功送到雲端的欄位（存在本機，重新開啟網頁也會繼續重試）；TOUCH：本次開啟後本機改過的時間
@@ -155,9 +170,9 @@ async function stLoad(force){
   if(!force&&Date.now()-lastSt<ST_TTL)return;
   const acc=ACC,t0=Date.now();
   try{
-    const r=await ftimeout(S+'?select=*&account=eq.'+encodeURIComponent(acc),{headers:HDR});
+    const r=await pageAll(S+'?select=*&account=eq.'+encodeURIComponent(acc)+'&order=chapter_id.asc');
     if(!r.ok)throw new Error(r.status);
-    const rows=await r.json();
+    const rows=r.rows;
     if(ACC!==acc)return;
     const cloud={};rows.forEach(x=>{cloud[x.chapter_id]=x;});
     const known=new Set((cacheGet()||[]).map(c=>c.id));
@@ -227,11 +242,11 @@ const db={
     const c=cacheGet(),tm=+(localStorage.getItem('chTime')||0);
     if(!force&&c&&c.length&&Date.now()-tm<LIST_TTL)return c;
     try{
-      const q=cols=>ftimeout(T+'?select='+cols+'&order=created_at.asc',{headers:HDR});
+      const q=cols=>pageAll(T+'?select='+cols+'&order=created_at.asc,id.asc');
       let r=await q('id,book,ep,created_at,updated_at');
       if(r.status===400)r=await q('id,book,ep,created_at'); // 尚未建立 updated_at 欄位時的備援
       if(!r.ok)throw new Error(r.status);
-      const l=await r.json();cacheSet(l);db.err=null;
+      const l=r.rows;cacheSet(l);db.err=null;
       try{localStorage.setItem('chTime',String(Date.now()));}catch(e){}return l;}
     catch(e){console.error(e);db.err=String(e.message||e);return c||[];}
   },
