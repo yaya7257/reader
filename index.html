@@ -42,6 +42,7 @@ label{font-size:14px;color:var(--sub)}
 .big.ok{background:var(--ok)}
 .star{color:#f0b429}
 .btns{display:flex;gap:6px}
+.ttl{font-size:17px;margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .itl{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .tt{white-space:nowrap;flex:none}
 .nt{flex:1;min-width:0;overflow:hidden;color:#999;font-size:14px;white-space:nowrap}
@@ -613,7 +614,7 @@ async function front(){
 
 function chapters(book,all){
   const rd=readSet(),fv=favGet();let only=!!FILTER[book];
-  app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2>${esc(book)}</h2><button class="back" id="srt" style="margin-left:auto;font-size:15px"></button></div><div id="l"></div><div style="height:80px"></div><button class="fab favfab" id="fo"></button>`;
+  app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2 class="ttl">${esc(book)}</h2><button class="back" id="srt" style="margin-left:auto;font-size:15px"></button></div><div id="l"></div><div style="height:80px"></div><button class="fab favfab" id="fo"></button>`;
   document.getElementById('bk').onclick=()=>back({n:'front'});
   const l=document.getElementById('l'),sb=document.getElementById('srt'),fo=document.getElementById('fo');
   const draw=()=>{
@@ -648,7 +649,7 @@ function chapters(book,all){
 }
 function reader(c,book,all){
   const t=NAV;
-  app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2>${esc(book)} ${esc(epLabel(c.ep))}</h2></div>
+  app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2 class="ttl">${esc(book)} ${esc(epLabel(c.ep))}</h2></div>
   <div class="content" id="ct">載入中…</div><button class="big" id="done">閱讀完畢</button><button class="big" id="next" style="margin-top:0">下一話 →</button><div class="err" id="nmsg" style="text-align:center"></div><div style="height:56px"></div>
   <div class="bar"><span><button class="pen" id="pn" title="備註">${PEN}</button></span><button class="circ" id="bk2">←</button><span class="no">${esc(epLabel(c.ep))}<button class="starbtn" id="fav"></button></span></div>`;
   document.getElementById('bk').onclick=()=>back({n:'chapters',book});
