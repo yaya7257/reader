@@ -101,12 +101,15 @@ const A=SUPABASE_URL+'/rest/v1/accounts';
 const ftimeout=(u,o={},ms=12000)=>{const c=new AbortController(),tm=setTimeout(()=>c.abort(),ms);return fetch(u,{...o,signal:c.signal}).finally(()=>clearTimeout(tm));};
 // 一頁一頁抓完：Supabase 預設一次最多只回傳 1000 筆，超過的（最新上傳的）會被截掉，所以要分頁
 async function pageAll(url,size=1000){
-  let rows=[],off=0;
+  let rows=[],off=0,firstKey=null;
   for(let g=0;g<500;g++){
     const r=await ftimeout(url+(url.includes('?')?'&':'?')+'limit='+size+'&offset='+off,{headers:{...HDR,Prefer:'count=exact'}});
     if(!r.ok)return {ok:false,status:r.status,rows:[]};
     const part=await r.json();
     if(!Array.isArray(part)||!part.length)break;
+    const k=JSON.stringify(part[0]);
+    if(k===firstKey)break; // 伺服器沒有照 offset 回傳時，避免無限重複
+    firstKey=k;
     rows=rows.concat(part);off+=part.length;
     let total=null;
     try{const cr=r.headers&&r.headers.get('content-range'),t=cr&&cr.split('/')[1];if(t&&t!=='*')total=parseInt(t,10);}catch(e){}
@@ -364,7 +367,8 @@ const sortEp=(a,b)=>{
 const epLabel=ep=>/^[\d.\-\s]+$/.test(String(ep))?'第 '+String(ep).trim()+' 話':String(ep);
 
 // ===== 頁面導覽（讓手機系統的「上一頁」對應網頁內的上一頁）=====
-let ALL=[],histOK=true,NAV=0,FRESH=false,CUR=null,LOGINMSG='',ISADMIN=false;const OPEN=new Set(),KEEP={on:false,book:''},FILTER={};
+let ALL=[],histOK=true,NAV=0,FRESH=false,CUR=null,LOGINMSG='',ISADMIN=false;const OPEN=new Set(),KEEP={on:false,book:''},FILTER=(()=>{try{return JSON.parse(sessionStorage.getItem('flt')||'{}');}catch(e){return {};}})();
+const saveFlt=()=>{try{sessionStorage.setItem('flt',JSON.stringify(FILTER));}catch(e){}};
 const show=v=>{
   NAV++;CUR=v;
   if(['front','chapters','reader'].includes(v.n)&&!ACC){login();return;}
@@ -380,19 +384,23 @@ const go=(v,mode)=>{
   try{history[mode==='replace'?'replaceState':'pushState'](v,'');}catch(e){histOK=false;}
   show(v);
 };
-const back=v=>{if(histOK&&history.state)history.back();else show(v);};
+const back=v=>{
+  if(histOK&&history.state){const t=NAV;history.back();setTimeout(()=>{if(t===NAV)show(v);},250);} // 沒有上一頁（例如重新整理後）就直接顯示指定頁面
+  else show(v);
+};
 window.addEventListener('popstate',e=>show(e.state||{n:'login'}));
 
 // ===== 密碼頁 =====
 function login(){
-  ISADMIN=false;
+  ISADMIN=false;try{sessionStorage.removeItem('sess');}catch(e){}
   app.innerHTML=`<div class="center"><p style="color:var(--sub)">請輸入密碼</p>
   <input id="pw" type="password" inputmode="numeric" autocomplete="off" placeholder="密碼">
   <div class="err" id="err"></div><button id="go">進入</button></div>`;
   const err=m=>{document.getElementById('err').textContent=m;};
   err(LOGINMSG);LOGINMSG='';
-  const start=v=>{useAcc(v);FRESH=true;go({n:'front'});};
-  const enterAs=(v,role)=>{if(role==='admin'){ISADMIN=true;go({n:'admin'});}else start(v);};
+  const sess=(role,pw)=>{try{sessionStorage.setItem('sess',JSON.stringify({role,pw}));}catch(e){}};
+  const start=v=>{sess('reader',v);useAcc(v);FRESH=true;go({n:'front'});};
+  const enterAs=(v,role)=>{if(role==='admin'){sess('admin',v);ISADMIN=true;go({n:'admin'});}else start(v);};
   const enter=async()=>{
     const btn=document.getElementById('go');
     const v=document.getElementById('pw').value.trim();
@@ -601,7 +609,7 @@ function renderFront(all,loading){
   books.forEach(b=>{
     const d=document.createElement('div');d.className='item';
     d.innerHTML=`<span>${esc(b)}</span><span>›</span>`;
-    d.onclick=()=>{FILTER[b]=false;go({n:'chapters',book:b});};l.appendChild(d);
+    d.onclick=()=>{FILTER[b]=false;saveFlt();go({n:'chapters',book:b});};l.appendChild(d);
   });
 }
 async function front(){
@@ -642,7 +650,7 @@ function chapters(book,all){
     });
   };
   sb.onclick=()=>{sortDesc=!sortDesc;try{localStorage.setItem('sortDesc',sortDesc?'1':'0')}catch(e){}draw();};
-  fo.onclick=()=>{only=!only;FILTER[book]=only;draw();};
+  fo.onclick=()=>{only=!only;FILTER[book]=only;saveFlt();draw();};
   draw();
   const t=NAV,sig=a=>a.map(x=>x.id+'|'+(x.updated_at||'')).join();
   db.list().then(fresh=>{if(t===NAV&&sig(fresh)!==sig(all)){ALL=fresh;chapters(book,fresh);}});
@@ -673,12 +681,29 @@ function reader(c,book,all){
   db.html(c.id).then(h=>{const el=document.getElementById('ct');if(el&&t===NAV){if(h===null){el.innerHTML='<div class="muted">讀取失敗 <button class="ghost" id="rt">重試</button></div>';document.getElementById('rt').onclick=()=>reader(c,book,all);}else el.innerHTML=clean(h);}});
   window.scrollTo(0,0);
 }
-try{history.replaceState({n:'login'},'');}catch(e){histOK=false;}
-Promise.all([db.list(),stLoad()]); // 預先載入，進入前後台時就不用等
+// 重新整理時：只重整目前這一頁，不回到密碼頁（登入狀態只保留在這個分頁，關掉就失效）
+const restore=()=>{
+  let sv=null,v=null;
+  try{sv=JSON.parse(sessionStorage.getItem('sess')||'null');}catch(e){}
+  try{v=history.state;}catch(e){}
+  if(!sv||!sv.role||!v||!v.n||v.n==='login')return false;
+  if(sv.role==='admin'){if(v.n!=='admin')return false;ISADMIN=true;}
+  else{if(v.n==='admin')return false;useAcc(sv.pw);}
+  if(v.n==='chapters'||v.n==='reader'){
+    app.innerHTML='<div class="muted">載入中…</div>';
+    Promise.all([db.list(),stLoad()]).then(r=>{ALL=r[0];show(v);});
+  }else show(v);
+  return true;
+};
+const restored=restore();
+if(!restored){
+  try{history.replaceState({n:'login'},'');}catch(e){histOK=false;}
+  Promise.all([db.list(),stLoad()]); // 預先載入，進入前後台時就不用等
+}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){stFlush();if(CUR&&(CUR.n==='front'||CUR.n==='chapters'))show(CUR);}});
 window.addEventListener('online',()=>{stFlush();});
 stFlush();
-login();
+if(!restored)login();
 </script>
 </body>
 </html>
