@@ -42,6 +42,19 @@ label{font-size:14px;color:var(--sub)}
 .big.ok{background:var(--ok)}
 .star{color:#f0b429}
 .btns{display:flex;gap:6px}
+.bctl{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.mini{background:#f3e9da;color:var(--ink);padding:4px 12px;font-size:14px}
+.mini.off{background:#e6e0d6;color:var(--sub)}
+.mini:disabled{opacity:.35}
+.card.dim{opacity:.7}
+.seg{display:flex;gap:6px;margin:6px 0}
+.seg button{background:#f3e9da;color:var(--ink);padding:6px 12px;font-size:14px}
+.seg button.on{background:var(--accent);color:#fff}
+.hint{font-size:13px;color:var(--sub);margin-bottom:4px}
+#raw{width:100%;height:260px;border:1px solid var(--line);border-radius:10px;padding:10px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;resize:vertical;background:#fff;color:var(--ink)}
+.content .x-message_wrap,#editor .x-message_wrap{margin:6px 0}
+.content .x-message_wrap>br,#editor .x-message_wrap>br{display:none}
+.content .x-messagebox,#editor .x-messagebox{background:#f6efe4;border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin:6px 0}
 .ttl{font-size:17px;margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .itl{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .tt{white-space:nowrap;flex:none}
@@ -98,6 +111,7 @@ const lsSet=(k,v)=>{
 };
 const S=SUPABASE_URL+'/rest/v1/reader_state';
 const A=SUPABASE_URL+'/rest/v1/accounts';
+const B=SUPABASE_URL+'/rest/v1/books';
 const ftimeout=(u,o={},ms=12000)=>{const c=new AbortController(),tm=setTimeout(()=>c.abort(),ms);return fetch(u,{...o,signal:c.signal}).finally(()=>clearTimeout(tm));};
 // 一頁一頁抓完：Supabase 預設一次最多只回傳 1000 筆，超過的（最新上傳的）會被截掉，所以要分頁
 async function pageAll(url,size=1000){
@@ -202,6 +216,8 @@ async function stLoad(force){
 // 省流量設定：書單 2 分鐘內不重抓、狀態 30 秒內不重抓；內文只在點開時抓，並依「修改時間」判斷是否需要更新
 const LIST_TTL=2*60*1000,ST_TTL=30*1000,NOVER_TTL=3600*1000;
 const meta=o=>{const m={...o};delete m.html;return m;};
+const bkGet=()=>{try{return JSON.parse(localStorage.getItem('bkCache')||'null');}catch(e){return null;}};
+const bkSet=l=>{lsSet('bkCache',JSON.stringify(l));};
 const cacheGet=()=>{try{return JSON.parse(localStorage.getItem('chCache')||'null');}catch(e){return null;}};
 const cacheSet=l=>{lsSet('chCache',JSON.stringify(l));};
 const hGet=id=>{try{return JSON.parse(localStorage.getItem('h:'+id)||'null');}catch(e){return null;}};
@@ -241,6 +257,34 @@ const db={
   async accDel(pw){
     try{const r=await ftimeout(A+'?pw=eq.'+encodeURIComponent(pw),{method:'DELETE',headers:HDR});if(!r.ok)throw new Error(r.status);try{localStorage.removeItem('accOK:'+pw);}catch(e){}return true;}
     catch(e){console.error(e);return false;}
+  },
+  async books(force){ // 書名設定（是否顯示、排序）
+    const c=bkGet(),tm=+(localStorage.getItem('bkTime')||0);
+    if(!force&&c&&Date.now()-tm<LIST_TTL)return c;
+    try{
+      const r=await ftimeout(B+'?select=name,visible,sort_order&order=sort_order.asc',{headers:HDR});
+      if(!r.ok)throw new Error(r.status);
+      const l=await r.json();bkSet(l);lsSet('bkTime',String(Date.now()));return l;
+    }catch(e){console.error(e);return c;}
+  },
+  async saveBooks(arr){ // arr：依顯示順序排好的 [{name,visible}]
+    try{
+      const rows=arr.map((b,i)=>({name:b.name,visible:b.visible!==false,sort_order:i}));
+      const r=await ftimeout(B+'?on_conflict=name',{method:'POST',headers:{...HDR,Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(rows)});
+      if(!r.ok)throw new Error(r.status);
+      META=rows;bkSet(rows);return true;
+    }catch(e){console.error(e);return false;}
+  },
+  async renameBook(oldN,newN){
+    try{
+      const r=await ftimeout(T+'?book=eq.'+encodeURIComponent(oldN)+'&select=id',{method:'PATCH',headers:{...HDR,Prefer:'return=representation'},body:JSON.stringify({book:newN})},30000);
+      if(!r.ok)throw new Error(r.status);
+      if(!(await r.json()).length)throw new Error('no rows updated');
+      try{await ftimeout(B+'?name=eq.'+encodeURIComponent(oldN),{method:'PATCH',headers:{...HDR,Prefer:'return=minimal'},body:JSON.stringify({name:newN})});}catch(e2){}
+      cacheSet((cacheGet()||[]).map(c=>c.book===oldN?{...c,book:newN}:c));
+      META=META.map(b=>b.name===oldN?{...b,name:newN}:b);bkSet(META);
+      return true;
+    }catch(e){console.error(e);return false;}
   },
   async list(force){
     const c=cacheGet(),tm=+(localStorage.getItem('chTime')||0);
@@ -314,6 +358,27 @@ async function migrate(all){
 const STAR=on=>`<svg class="sv" viewBox="0 0 24 24"><path d="M12 3.2l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.6l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z" fill="${on?'currentColor':'none'}" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 const PEN=`<svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1z"/><path d="M14.5 6.5l3 3"/></svg>`;
 const noteGet=id=>(ST[id]&&ST[id].note)||'';
+function openRename(oldN,names,done){
+  const old=document.getElementById('nm');if(old)old.remove();
+  const o=document.createElement('div');o.className='ov';o.id='nm';
+  o.innerHTML=`<div class="box"><label>新的書名（會一併更新這本書的所有話數）</label><input id="rnin" maxlength="100"><div class="err" id="rnmsg"></div><div class="ra"><button class="ghost" id="rnc">取消</button><button id="rns">儲存</button></div></div>`;
+  document.body.appendChild(o);
+  const inp=o.querySelector('#rnin'),msg=o.querySelector('#rnmsg'),sv=o.querySelector('#rns');inp.value=oldN;inp.focus();inp.select();
+  const close=()=>o.remove();
+  o.onclick=e=>{if(e.target===o)close();};
+  o.querySelector('#rnc').onclick=close;
+  sv.onclick=async()=>{
+    const nn=inp.value.trim();
+    if(!nn){msg.textContent='請輸入書名';return;}
+    if(nn===oldN){close();return;}
+    if(names.includes(nn)){msg.textContent='已經有同名的書';return;}
+    sv.disabled=true;sv.textContent='處理中…';
+    const ok=await db.renameBook(oldN,nn);
+    if(!ok){sv.disabled=false;sv.textContent='儲存';msg.textContent='改名失敗，請檢查網路，或確認已有修改權限';return;}
+    if(FILTER[oldN]!==undefined){FILTER[nn]=FILTER[oldN];delete FILTER[oldN];saveFlt();}
+    close();done(nn);
+  };
+}
 function openNote(id,done){
   const old=document.getElementById('nm');if(old)old.remove();
   const o=document.createElement('div');o.className='ov';o.id='nm';
@@ -329,6 +394,21 @@ const errBanner=()=>`<div class="err" style="text-align:center">⚠ 無法連線
 let sortDesc=false;try{sortDesc=localStorage.getItem('sortDesc')==='1'}catch(e){}
 
 // ===== 簡易淨化：只保留文字格式 =====
+// HTML／CSS 模式：內容以 <!--raw--> 開頭，顯示時放進「不能執行 JavaScript」的隔離框裡，樣式不會影響本站
+const RAW='<!--raw-->';
+const rawDoc=h=>`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline' https:; font-src https: data:; media-src https:"><style>html,body{margin:0;padding:0}body{font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;font-size:calc(18px + 1pt);line-height:1.7;color:#3b3228;word-break:break-word;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>${h}</body></html>`;
+function mountRaw(el,h){
+  const f=document.createElement('iframe');
+  f.setAttribute('sandbox','allow-same-origin'); // 不給 allow-scripts：裡面的 JavaScript 完全不會執行
+  f.style.cssText='width:100%;border:0;display:block;height:40px';
+  f.srcdoc=rawDoc(h);
+  const fit=()=>{try{const d=f.contentDocument;if(d&&d.documentElement)f.style.height=Math.max(d.documentElement.scrollHeight,d.body?d.body.scrollHeight:0)+'px';}catch(e){}};
+  f.addEventListener('load',()=>{fit();[300,1000,3000].forEach(t=>setTimeout(fit,t));try{new ResizeObserver(fit).observe(f.contentDocument.documentElement);}catch(e){}});
+  window.addEventListener('resize',fit);
+  el.innerHTML='';el.appendChild(f);
+}
+// 會保留的「框框」樣式名稱（原網站的樣式表不會跟著複製，所以由這裡自己畫）。輸出時加上 x- 前綴，避免和本站樣式衝突
+const CLS=['message_wrap','messagebox','fontB'];
 function clean(html){
   const ok=['B','STRONG','I','EM','U','S','SPAN','FONT','BR','DIV','P'];
   const doc=new DOMParser().parseFromString('<body>'+html+'</body>','text/html');
@@ -338,6 +418,7 @@ function clean(html){
         if(!ok.includes(c.tagName)){c.replaceWith(document.createTextNode(c.textContent));return;}
         [...c.attributes].forEach(a=>{
           if(a.name==='color'&&c.tagName==='FONT')return;
+          if(a.name==='class'){const k=a.value.split(/\s+/).map(x=>x.replace(/^x-/,'')).filter(x=>CLS.includes(x)).map(x=>'x-'+x).join(' ');if(k)a.value=k;else c.removeAttribute('class');return;}
           if(a.name==='style'){
             const keep=a.value.split(';').filter(s=>/^\s*(color|background-color|font-weight|font-style|text-decoration[a-z-]*)\s*:/i.test(s)&&!/url|expression/i.test(s));
             c.setAttribute('style',keep.join(';'));return;
@@ -367,11 +448,20 @@ const sortEp=(a,b)=>{
 const epLabel=ep=>/^[\d.\-\s]+$/.test(String(ep))?'第 '+String(ep).trim()+' 話':String(ep);
 
 // ===== 頁面導覽（讓手機系統的「上一頁」對應網頁內的上一頁）=====
-let ALL=[],histOK=true,NAV=0,FRESH=false,CUR=null,LOGINMSG='',ISADMIN=false;const OPEN=new Set(),KEEP={on:false,book:''},FILTER=(()=>{try{return JSON.parse(sessionStorage.getItem('flt')||'{}');}catch(e){return {};}})();
+let ALL=[],histOK=true,NAV=0,FRESH=false,CUR=null,LOGINMSG='',ISADMIN=false;const OPEN=new Set(),KEEP={on:false,book:'',mode:'rich'},FILTER=(()=>{try{return JSON.parse(sessionStorage.getItem('flt')||'{}');}catch(e){return {};}})();
+let META=bkGet()||[];
+// 依設定排好書名順序；沒有設定過的書排在後面，預設顯示
+const orderBooks=all=>{
+  const names=[...new Set(all.map(c=>c.book))],m={};
+  META.forEach(b=>{m[b.name]=b;});
+  const known=names.filter(n=>m[n]).sort((a,b)=>m[a].sort_order-m[b].sort_order);
+  return [...known,...names.filter(n=>!m[n])].map(n=>({name:n,visible:m[n]?m[n].visible!==false:true}));
+};
 const saveFlt=()=>{try{sessionStorage.setItem('flt',JSON.stringify(FILTER));}catch(e){}};
 const show=v=>{
   NAV++;CUR=v;
   if(['front','chapters','reader'].includes(v.n)&&!ACC){login();return;}
+  if((v.n==='chapters'||v.n==='reader')&&META.some(b=>b.name===v.book&&b.visible===false)){v={n:'front'};CUR=v;} // 被隱藏的書不能直接進入
   if(v.n==='admin'&&!ISADMIN){login();return;}
   const m=document.getElementById('nm');if(m)m.remove();
   if(v.n==='admin')admin();
@@ -444,13 +534,18 @@ async function admin(){
     <input id="bcustom" placeholder="請輸入書名">
     <label class="chk"><input type="checkbox" id="keep">繼續上傳（新增後保留此書名）</label>
     <label>話數</label><input id="ep" placeholder="例如：1">
-    <label>內文（直接貼上即可，會自動判斷顏色、粗體等格式）</label>
+    <label>內文</label>
+    <div class="seg"><button type="button" id="mrich" class="on">一般模式</button><button type="button" id="mraw">HTML／CSS 模式</button></div>
+    <div class="hint" id="mhint">直接貼上即可，會自動判斷顏色、粗體等格式</div>
     <div id="editor" contenteditable="true"></div>
+    <textarea id="raw" class="hide" placeholder="貼上 HTML 與 CSS（可以含 &lt;style&gt; 區塊）。JavaScript 不會執行。"></textarea>
+    <button type="button" class="ghost hide" id="prev" style="margin-top:6px">預覽</button>
+    <div id="prevbox" class="content hide" style="margin-top:8px;padding:12px"></div>
     <div class="err" id="msg"></div>
     <button class="big" id="add">新增</button>
     <button class="big ghost hide" id="cancel" style="margin-top:0">取消編輯</button>
   </div>
-  <h2>現有書單</h2><div id="lib"></div>
+  <h2>現有書單</h2><div class="err" id="bmsg"></div><div id="lib"></div>
   <h2>帳號管理</h2>
   <div class="card">
     <div id="acclist"></div>
@@ -463,17 +558,18 @@ async function admin(){
   const sel=document.getElementById('bsel'),cus=document.getElementById('bcustom'),ed=document.getElementById('editor'),lib=document.getElementById('lib');
   const fill=all=>{
     ALL=all;
-    const books=[...new Set(all.map(c=>c.book))];
+    const ob=orderBooks(all);const books=ob.map(x=>x.name);
     const keep=sel.value;
     sel.innerHTML='<option value="__custom">自訂</option>'+books.map(b=>`<option value="${esc(b)}">${esc(b)}</option>`).join('');
     if(books.includes(keep))sel.value=keep;
     cus.classList.toggle('hide',sel.value!=='__custom');
     lib.innerHTML='';
     if(!all.length)lib.innerHTML='<div class="muted">尚無資料</div>';
-    books.forEach(b=>{
-      const card=document.createElement('div');card.className='card';
+    ob.forEach((bk,i)=>{
+      const b=bk.name;
+      const card=document.createElement('div');card.className='card'+(bk.visible?'':' dim');
       const list=all.filter(c=>c.book===b).sort(sortEp).reverse();
-      card.innerHTML=`<div class="bhead"><b>${esc(b)}</b><span class="cnt"></span></div>`;
+      card.innerHTML=`<div class="bhead"><b>${esc(b)}</b><span class="cnt"></span></div><div class="bctl"><button class="mini" data-a="up" ${i===0?'disabled':''}>↑</button><button class="mini" data-a="dn" ${i===ob.length-1?'disabled':''}>↓</button><button class="mini ${bk.visible?'':'off'}" data-a="vis">${bk.visible?'顯示中':'已隱藏'}</button><button class="mini" data-a="ren">改名</button></div>`;
       const body=document.createElement('div');body.className='bbody';
       list.forEach(c=>{
         const r=document.createElement('div');r.className='row';
@@ -494,11 +590,36 @@ async function admin(){
       const cnt=card.querySelector('.cnt');
       const sync=()=>{const o=OPEN.has(b);body.classList.toggle('hide',!o);cnt.textContent=list.length+' 話 '+(o?'▴':'▾');};
       card.querySelector('.bhead').onclick=()=>{OPEN.has(b)?OPEN.delete(b):OPEN.add(b);sync();};
+      const ctl=card.querySelector('.bctl');
+      const commit=async arr=>{const ok=await db.saveBooks(arr);const bm=document.getElementById('bmsg');if(ok){bm.textContent='';fill(ALL);}else bm.textContent='儲存失敗，請確認已在 Supabase 建立 books 資料表';};
+      ctl.querySelector('[data-a=up]').onclick=()=>{if(i<1)return;const a=ob.map(x=>({...x}));[a[i-1],a[i]]=[a[i],a[i-1]];commit(a);};
+      ctl.querySelector('[data-a=dn]').onclick=()=>{if(i>=ob.length-1)return;const a=ob.map(x=>({...x}));[a[i+1],a[i]]=[a[i],a[i+1]];commit(a);};
+      ctl.querySelector('[data-a=vis]').onclick=()=>{const a=ob.map(x=>({...x}));a[i].visible=!a[i].visible;commit(a);};
+      ctl.querySelector('[data-a=ren]').onclick=()=>openRename(b,ob.map(x=>x.name),nn=>{
+        ALL=ALL.map(c=>c.book===b?{...c,book:nn}:c);
+        if(OPEN.has(b)){OPEN.delete(b);OPEN.add(nn);}
+        if(KEEP.book===b)KEEP.book=nn;
+        fill(ALL);
+      });
       sync();
       lib.appendChild(card);
     });
   };
   let editId=null,pend=null;
+  const rawEl=document.getElementById('raw');let mode='rich';
+  const setMode=m=>{
+    if(m==='raw'&&mode==='rich'&&!rawEl.value.trim()&&ed.textContent.trim())rawEl.value=clean(ed.innerHTML); // 從一般模式切過來時，帶入目前內容方便微調
+    mode=m;
+    document.getElementById('mrich').classList.toggle('on',m==='rich');
+    document.getElementById('mraw').classList.toggle('on',m==='raw');
+    ed.classList.toggle('hide',m==='raw');rawEl.classList.toggle('hide',m!=='raw');
+    document.getElementById('prev').classList.toggle('hide',m!=='raw');
+    document.getElementById('prevbox').classList.add('hide');
+    document.getElementById('mhint').textContent=m==='raw'?'可貼上完整的 HTML 與 CSS，按「預覽」查看效果；為了安全，JavaScript 不會執行':'直接貼上即可，會自動判斷顏色、粗體等格式';
+  };
+  document.getElementById('mrich').onclick=()=>setMode('rich');
+  document.getElementById('mraw').onclick=()=>setMode('raw');
+  document.getElementById('prev').onclick=()=>{const pb=document.getElementById('prevbox');pb.classList.remove('hide');mountRaw(pb,rawEl.value);};
   const genId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
   const applyKeep=()=>{
     if(!(KEEP.on&&KEEP.book)||editId)return;
@@ -512,7 +633,7 @@ async function admin(){
     sel.value=c.book;cus.classList.toggle('hide',sel.value!=='__custom');
     document.getElementById('ep').value=c.ep;
     sel.disabled=true;cus.disabled=true;
-    ed.innerHTML=clean(h);
+    if(h.startsWith(RAW)){setMode('raw');rawEl.value=h.slice(RAW.length);}else{setMode('rich');ed.innerHTML=clean(h);}
     addBtn.textContent='儲存修改';cancelBtn.classList.remove('hide');
     document.getElementById('msg').textContent='編輯中：'+c.book+' '+epLabel(c.ep);
     window.scrollTo({top:0,behavior:'smooth'});
@@ -532,8 +653,9 @@ async function admin(){
     const msgEl=document.getElementById('msg');
     const book=(sel.value==='__custom'?cus.value:sel.value).trim();
     const ep=document.getElementById('ep').value.trim();
-    const html=clean(ed.innerHTML).trim();
-    if(!book||!ep||!ed.textContent.trim()){msgEl.textContent='請填寫書名、話數與內文';return;}
+    const isRaw=mode==='raw';
+    const html=isRaw?RAW+rawEl.value.trim():clean(ed.innerHTML).trim();
+    if(!book||!ep||(isRaw?!rawEl.value.trim():!ed.textContent.trim())){msgEl.textContent='請填寫書名、話數與內文';return;}
     const label=addBtn.textContent;
     addBtn.disabled=true;addBtn.textContent='處理中…';msgEl.textContent='';
     let ok;
@@ -551,12 +673,13 @@ async function admin(){
       msgEl.textContent=editId?'修改失敗，請確認已在 Supabase 加上修改權限':'上傳失敗，內容已保留，請檢查網路後再按一次「新增」';
       return;
     }
-    if(!editId){KEEP.on=document.getElementById('keep').checked;KEEP.book=book;}
+    if(!editId){KEEP.on=document.getElementById('keep').checked;KEEP.book=book;KEEP.mode=mode;}
     pend=null;admin();
   };
   fill(cacheGet()||[]);
   const kp=document.getElementById('keep');kp.checked=KEEP.on;kp.onchange=()=>{KEEP.on=kp.checked;};
   applyKeep();
+  if(KEEP.on&&KEEP.mode==='raw'&&!editId)setMode('raw');
   if(KEEP.on&&KEEP.book&&sel.value===KEEP.book)document.getElementById('ep').focus();
   const renderAcc=async()=>{
     const box=document.getElementById('acclist');
@@ -599,10 +722,10 @@ async function admin(){
 // ===== 前台 =====
 function renderFront(all,loading){
   ALL=all;
-  const books=[...new Set(all.map(c=>c.book))];
+  const books=orderBooks(all).filter(b=>b.visible).map(b=>b.name);
   app.innerHTML=`<div class="top"><button class="back" id="out">←</button><h2>書單</h2><button class="back" id="rf" style="margin-left:auto" title="重新整理">↻</button></div><div id="l"></div>`;
   document.getElementById('out').onclick=()=>back({n:'login'});
-  document.getElementById('rf').onclick=async()=>{const t=NAV;await stLoad(true);const a=await db.list(true);if(t===NAV)renderFront(a);else ALL=a;};
+  document.getElementById('rf').onclick=async()=>{const t=NAV;await stLoad(true);const [a,mt]=await Promise.all([db.list(true),db.books(true)]);if(mt)META=mt;if(t===NAV)renderFront(a);else ALL=a;};
   const l=document.getElementById('l');
   if(loading)l.innerHTML='<div class="muted">載入中…</div>';
   else if(!books.length)l.innerHTML='<div class="muted">目前沒有書籍</div>';
@@ -615,7 +738,8 @@ function renderFront(all,loading){
 async function front(){
   const c=cacheGet(),t=NAV,force=FRESH;FRESH=false;
   renderFront(c||[],!c);
-  const [all]=await Promise.all([db.list(force),stLoad(force)]);
+  const [all,mt]=await Promise.all([db.list(force),db.books(force),stLoad(force)]);
+  if(mt)META=mt;
   migrate(all);
   if(t===NAV){renderFront(all);if(db.err)document.getElementById('l').insertAdjacentHTML('afterbegin',errBanner());}else ALL=all;
 }
@@ -678,7 +802,7 @@ function reader(c,book,all){
   const setDone=()=>{dn.textContent='已閱讀完畢 ✓';dn.classList.add('ok');};
   if(readSet().includes(c.id))setDone();
   dn.onclick=()=>{setDone();markRead(c.id).then(ok=>{if(!ok){const m=document.getElementById('nmsg');if(m&&t===NAV)m.textContent='⚠ 已讀狀態尚未同步到雲端，稍後會自動重試';}});};
-  db.html(c.id).then(h=>{const el=document.getElementById('ct');if(el&&t===NAV){if(h===null){el.innerHTML='<div class="muted">讀取失敗 <button class="ghost" id="rt">重試</button></div>';document.getElementById('rt').onclick=()=>reader(c,book,all);}else el.innerHTML=clean(h);}});
+  db.html(c.id).then(h=>{const el=document.getElementById('ct');if(el&&t===NAV){if(h===null){el.innerHTML='<div class="muted">讀取失敗 <button class="ghost" id="rt">重試</button></div>';document.getElementById('rt').onclick=()=>reader(c,book,all);}else if(h.startsWith(RAW))mountRaw(el,h.slice(RAW.length));else el.innerHTML=clean(h);}});
   window.scrollTo(0,0);
 }
 // 重新整理時：只重整目前這一頁，不回到密碼頁（登入狀態只保留在這個分頁，關掉就失效）
@@ -691,14 +815,14 @@ const restore=()=>{
   else{if(v.n==='admin')return false;useAcc(sv.pw);}
   if(v.n==='chapters'||v.n==='reader'){
     app.innerHTML='<div class="muted">載入中…</div>';
-    Promise.all([db.list(),stLoad()]).then(r=>{ALL=r[0];show(v);});
+    Promise.all([db.list(),stLoad(),db.books()]).then(r=>{ALL=r[0];if(r[2])META=r[2];show(v);});
   }else show(v);
   return true;
 };
 const restored=restore();
 if(!restored){
   try{history.replaceState({n:'login'},'');}catch(e){histOK=false;}
-  Promise.all([db.list(),stLoad()]); // 預先載入，進入前後台時就不用等
+  Promise.all([db.list(),stLoad(),db.books()]); // 預先載入，進入前後台時就不用等
 }
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){stFlush();if(CUR&&(CUR.n==='front'||CUR.n==='chapters'))show(CUR);}});
 window.addEventListener('online',()=>{stFlush();});
