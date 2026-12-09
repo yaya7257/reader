@@ -42,6 +42,15 @@ label{font-size:14px;color:var(--sub)}
 .big.ok{background:var(--ok)}
 .star{color:#f0b429}
 .btns{display:flex;gap:6px}
+.tabs{display:flex;gap:4px;margin:8px 0 14px;border-bottom:2px solid var(--line);padding:0 2px}
+.tabs button{flex:1;position:relative;margin-bottom:-2px;background:#f1e8d9;color:var(--sub);border:1px solid var(--line);border-bottom:2px solid var(--line);border-radius:12px 12px 0 0;padding:10px 0 9px;font-size:15px}
+.tabs button.on{background:#fff;color:var(--ink);font-weight:600;border-top:3px solid var(--accent);border-bottom:2px solid #fff;padding-top:8px}
+#p-up,#p-bk,#p-ac{animation:tabin .18s ease}
+@keyframes tabin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){#p-up,#p-bk,#p-ac{animation:none}}
+.grip{background:#f3e9da;color:var(--sub);border-radius:10px;padding:4px 12px;font-size:16px;line-height:1.3;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+#lib.drag .bbody{display:none}
+.card.lift{position:relative;z-index:6;box-shadow:0 6px 18px rgba(0,0,0,.2);opacity:.95}
 .bctl{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
 .mini{background:#f3e9da;color:var(--ink);padding:4px 12px;font-size:14px}
 .mini.off{background:#e6e0d6;color:var(--sub)}
@@ -332,8 +341,9 @@ const db={
     try{const r=await ftimeout(T+'?id=eq.'+encodeURIComponent(id),{method:'DELETE',headers:HDR});
       if(!r.ok)throw new Error(r.status);
       cacheSet((cacheGet()||[]).filter(c=>c.id!==id));
-      try{localStorage.removeItem('h:'+id);}catch(e){}}
-    catch(e){console.error(e);alert('刪除失敗');}
+      try{localStorage.removeItem('h:'+id);}catch(e){}
+      return true;}
+    catch(e){console.error(e);return false;}
   }
 };
 // ===== 已讀狀態（每位讀者各自記錄）=====
@@ -358,6 +368,54 @@ async function migrate(all){
 const STAR=on=>`<svg class="sv" viewBox="0 0 24 24"><path d="M12 3.2l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.6l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z" fill="${on?'currentColor':'none'}" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 const PEN=`<svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1z"/><path d="M14.5 6.5l3 3"/></svg>`;
 const noteGet=id=>(ST[id]&&ST[id].note)||'';
+// 書名拖曳排序：按住「☰」上下拖動，放開後儲存。拖動時先把各書收合，方便放到遠處
+function enableDrag(lib,ob,commit){
+  lib.querySelectorAll('.grip').forEach(g=>{
+    g.onpointerdown=e=>{
+      if(e.button!==undefined&&e.button!==0)return;
+      e.preventDefault();
+      const card=g.closest('.card');
+      const cards=()=>[...lib.children].filter(c=>c.classList.contains('card'));
+      const from=cards().indexOf(card);
+      lib.classList.add('drag');
+      try{g.setPointerCapture(e.pointerId);}catch(_){}
+      const r0=card.getBoundingClientRect();
+      const grabDY=Math.min(Math.max(e.clientY-r0.top,0),r0.height);
+      let curIdx=from,lastY=e.clientY,raf=0,done=false;
+      card.classList.add('lift');
+      const place=()=>{
+        const y=lastY;
+        const others=cards().filter(c=>c!==card);
+        let idx=others.length;
+        for(let k=0;k<others.length;k++){const r=others[k].getBoundingClientRect();if(y<r.top+r.height/2){idx=k;break;}}
+        if(idx!==curIdx){if(idx>=others.length)lib.appendChild(card);else lib.insertBefore(card,others[idx]);curIdx=idx;}
+        card.style.transform='';
+        const nat=card.getBoundingClientRect().top;
+        card.style.transform='translateY('+(y-grabDY-nat)+'px)';
+      };
+      const loop=()=>{
+        if(done)return;
+        if(lastY<90)window.scrollBy(0,-14);else if(lastY>window.innerHeight-90)window.scrollBy(0,14);
+        place();raf=requestAnimationFrame(loop);
+      };
+      const onMove=ev=>{lastY=ev.clientY;place();};
+      const finish=async ev=>{
+        if(done)return;done=true;
+        cancelAnimationFrame(raf);
+        g.removeEventListener('pointermove',onMove);g.removeEventListener('pointerup',finish);g.removeEventListener('pointercancel',finish);
+        try{g.releasePointerCapture(e.pointerId);}catch(_){}
+        card.style.transform='';card.classList.remove('lift');lib.classList.remove('drag');
+        if(ev&&ev.type==='pointercancel'){return commit(null);}
+        if(curIdx!==from){
+          const byName={};ob.forEach(x=>{byName[x.name]=x;});
+          commit(cards().map(c=>({...byName[c.dataset.name]})));
+        }
+      };
+      g.addEventListener('pointermove',onMove);g.addEventListener('pointerup',finish);g.addEventListener('pointercancel',finish);
+      place();raf=requestAnimationFrame(loop);
+    };
+  });
+}
 function openRename(oldN,names,done){
   const old=document.getElementById('nm');if(old)old.remove();
   const o=document.createElement('div');o.className='ov';o.id='nm';
@@ -526,8 +584,11 @@ function login(){
 }
 
 // ===== 後台 =====
+let ADMTAB=(()=>{try{return sessionStorage.getItem('admtab')||'up';}catch(e){return 'up';}})();
 async function admin(){
   app.innerHTML=`<div class="top"><button class="back" id="out">←</button><h2>後台管理</h2></div>
+  <div class="tabs"><button type="button" id="tb-up">上傳</button><button type="button" id="tb-bk">書單</button><button type="button" id="tb-ac">帳號管理</button></div>
+  <div id="p-up">
   <div class="card">
     <label>書名</label>
     <select id="bsel"></select>
@@ -545,8 +606,13 @@ async function admin(){
     <button class="big" id="add">新增</button>
     <button class="big ghost hide" id="cancel" style="margin-top:0">取消編輯</button>
   </div>
-  <h2>現有書單</h2><div class="err" id="bmsg"></div><div id="lib"></div>
-  <h2>帳號管理</h2>
+  <div class="card hide" id="chcard"><b id="chtitle"></b><div class="err" id="cmsg"></div><div id="chlist" style="margin-top:6px"></div></div>
+  </div>
+  <div id="p-bk" class="hide">
+    <div class="hint">按住「☰」上下拖曳可調整書名順序；點書名可到「上傳」頁，替這本書新增或編輯話數</div>
+    <div class="err" id="bmsg"></div><div id="lib"></div>
+  </div>
+  <div id="p-ac" class="hide">
   <div class="card">
     <div id="acclist"></div>
     <label>新增帳號（密碼）</label><input id="npw" placeholder="密碼" autocomplete="off">
@@ -554,58 +620,78 @@ async function admin(){
     <div class="err" id="amsg"></div>
     <button class="big" id="aadd" style="margin-bottom:0">新增帳號</button>
     <div style="font-size:13px;color:var(--sub);margin-top:8px">每個帳號有自己獨立的已讀、最愛與備註，刪除帳號時會一併刪除。後台只有管理員密碼可以進入。</div>
+  </div>
   </div>`;
   const sel=document.getElementById('bsel'),cus=document.getElementById('bcustom'),ed=document.getElementById('editor'),lib=document.getElementById('lib');
+  const tabIds={up:'p-up',bk:'p-bk',ac:'p-ac'};
+  const showTab=t=>{
+    ADMTAB=t;try{sessionStorage.setItem('admtab',t);}catch(e){}
+    Object.keys(tabIds).forEach(k=>{document.getElementById(tabIds[k]).classList.toggle('hide',k!==t);document.getElementById('tb-'+k).classList.toggle('on',k===t);});
+  };
+  Object.keys(tabIds).forEach(k=>{document.getElementById('tb-'+k).onclick=()=>{showTab(k);window.scrollTo(0,0);};});
+  let editId=null,pend=null;
+  // 上傳頁：選好書名後，在下方列出這本書現有的話數
+  const renderCh=()=>{
+    const card=document.getElementById('chcard'),box=document.getElementById('chlist'),b=sel.value;
+    if(!b||b==='__custom'){card.classList.add('hide');return;}
+    const list=ALL.filter(c=>c.book===b).sort(sortEp).reverse();
+    card.classList.remove('hide');
+    document.getElementById('chtitle').textContent=b+'　現有話數（'+list.length+' 話）';
+    box.innerHTML='';
+    if(!list.length)box.innerHTML='<div class="muted">這本書還沒有話數</div>';
+    list.forEach(c=>{
+      const r=document.createElement('div');r.className='row';
+      r.innerHTML=`<span>${esc(epLabel(c.ep))}</span><span class="btns"><button class="edit">編輯</button><button class="del">刪除</button></span>`;
+      r.querySelector('.edit').onclick=()=>startEdit(c);
+      const btn=r.querySelector('.del');let armed=false;
+      btn.onclick=async()=>{
+        if(!armed){
+          armed=true;btn.textContent='確定刪除？';btn.style.background='#c0504d';btn.style.color='#fff';
+          setTimeout(()=>{armed=false;btn.textContent='刪除';btn.style.background='';btn.style.color='';},3000);
+          return;
+        }
+        const cm=document.getElementById('cmsg');
+        if(!(await db.remove(c.id))){cm.textContent='刪除失敗，請稍後再試';return;}
+        cm.textContent='';
+        if(editId===c.id){admin();return;}
+        ALL=ALL.filter(x=>x.id!==c.id);renderCh();renderBooks();
+      };
+      box.appendChild(r);
+    });
+  };
+  // 書單頁：排序、顯示／隱藏、改名
+  const commit=async arr=>{const bm=document.getElementById('bmsg');if(!arr){fill(ALL);return;}const ok=await db.saveBooks(arr);bm.textContent=ok?'':'儲存失敗，請確認已在 Supabase 建立 books 資料表';fill(ALL);};
+  const renderBooks=()=>{
+    const ob=orderBooks(ALL);
+    lib.innerHTML='';
+    if(!ob.length)lib.innerHTML='<div class="muted">尚無資料</div>';
+    ob.forEach((bk,i)=>{
+      const b=bk.name,n=ALL.filter(c=>c.book===b).length;
+      const card=document.createElement('div');card.className='card'+(bk.visible?'':' dim');card.dataset.name=b;
+      card.innerHTML=`<div class="bhead"><b>${esc(b)}</b><span class="cnt">${n} 話 ›</span></div><div class="bctl"><span class="grip" title="按住拖曳排序">☰</span><button class="mini ${bk.visible?'':'off'}" data-a="vis">${bk.visible?'顯示中':'已隱藏'}</button><button class="mini" data-a="ren">改名</button></div>`;
+      card.querySelector('.bhead').onclick=()=>{if(editId)return;sel.value=b;cus.classList.add('hide');renderCh();showTab('up');window.scrollTo(0,0);};
+      const ctl=card.querySelector('.bctl');
+      ctl.querySelector('[data-a=vis]').onclick=()=>{const a=ob.map(x=>({...x}));a[i].visible=!a[i].visible;commit(a);};
+      ctl.querySelector('[data-a=ren]').onclick=()=>openRename(b,ob.map(x=>x.name),nn=>{
+        const wasSel=sel.value===b;
+        ALL=ALL.map(c=>c.book===b?{...c,book:nn}:c);
+        if(KEEP.book===b)KEEP.book=nn;
+        fill(ALL);
+        if(wasSel){sel.value=nn;cus.classList.add('hide');renderCh();}
+      });
+      lib.appendChild(card);
+    });
+    enableDrag(lib,ob,commit);
+  };
   const fill=all=>{
     ALL=all;
-    const ob=orderBooks(all);const books=ob.map(x=>x.name);
+    const books=orderBooks(all).map(x=>x.name);
     const keep=sel.value;
     sel.innerHTML='<option value="__custom">自訂</option>'+books.map(b=>`<option value="${esc(b)}">${esc(b)}</option>`).join('');
     if(books.includes(keep))sel.value=keep;
     cus.classList.toggle('hide',sel.value!=='__custom');
-    lib.innerHTML='';
-    if(!all.length)lib.innerHTML='<div class="muted">尚無資料</div>';
-    ob.forEach((bk,i)=>{
-      const b=bk.name;
-      const card=document.createElement('div');card.className='card'+(bk.visible?'':' dim');
-      const list=all.filter(c=>c.book===b).sort(sortEp).reverse();
-      card.innerHTML=`<div class="bhead"><b>${esc(b)}</b><span class="cnt"></span></div><div class="bctl"><button class="mini" data-a="up" ${i===0?'disabled':''}>↑</button><button class="mini" data-a="dn" ${i===ob.length-1?'disabled':''}>↓</button><button class="mini ${bk.visible?'':'off'}" data-a="vis">${bk.visible?'顯示中':'已隱藏'}</button><button class="mini" data-a="ren">改名</button></div>`;
-      const body=document.createElement('div');body.className='bbody';
-      list.forEach(c=>{
-        const r=document.createElement('div');r.className='row';
-        r.innerHTML=`<span>${esc(epLabel(c.ep))}</span><span class="btns"><button class="edit">編輯</button><button class="del">刪除</button></span>`;
-        r.querySelector('.edit').onclick=()=>startEdit(c);
-        const btn=r.querySelector('.del');let armed=false;
-        btn.onclick=async()=>{
-          if(!armed){
-            armed=true;btn.textContent='確定刪除？';btn.style.background='#c0504d';btn.style.color='#fff';
-            setTimeout(()=>{armed=false;btn.textContent='刪除';btn.style.background='';btn.style.color='';},3000);
-            return;
-          }
-          await db.remove(c.id);admin();
-        };
-        body.appendChild(r);
-      });
-      card.appendChild(body);
-      const cnt=card.querySelector('.cnt');
-      const sync=()=>{const o=OPEN.has(b);body.classList.toggle('hide',!o);cnt.textContent=list.length+' 話 '+(o?'▴':'▾');};
-      card.querySelector('.bhead').onclick=()=>{OPEN.has(b)?OPEN.delete(b):OPEN.add(b);sync();};
-      const ctl=card.querySelector('.bctl');
-      const commit=async arr=>{const ok=await db.saveBooks(arr);const bm=document.getElementById('bmsg');if(ok){bm.textContent='';fill(ALL);}else bm.textContent='儲存失敗，請確認已在 Supabase 建立 books 資料表';};
-      ctl.querySelector('[data-a=up]').onclick=()=>{if(i<1)return;const a=ob.map(x=>({...x}));[a[i-1],a[i]]=[a[i],a[i-1]];commit(a);};
-      ctl.querySelector('[data-a=dn]').onclick=()=>{if(i>=ob.length-1)return;const a=ob.map(x=>({...x}));[a[i+1],a[i]]=[a[i],a[i+1]];commit(a);};
-      ctl.querySelector('[data-a=vis]').onclick=()=>{const a=ob.map(x=>({...x}));a[i].visible=!a[i].visible;commit(a);};
-      ctl.querySelector('[data-a=ren]').onclick=()=>openRename(b,ob.map(x=>x.name),nn=>{
-        ALL=ALL.map(c=>c.book===b?{...c,book:nn}:c);
-        if(OPEN.has(b)){OPEN.delete(b);OPEN.add(nn);}
-        if(KEEP.book===b)KEEP.book=nn;
-        fill(ALL);
-      });
-      sync();
-      lib.appendChild(card);
-    });
+    renderBooks();renderCh();
   };
-  let editId=null,pend=null;
   const rawEl=document.getElementById('raw');let mode='rich';
   const setMode=m=>{
     if(m==='raw'&&mode==='rich'&&!rawEl.value.trim()&&ed.textContent.trim())rawEl.value=clean(ed.innerHTML); // 從一般模式切過來時，帶入目前內容方便微調
@@ -639,7 +725,7 @@ async function admin(){
     window.scrollTo({top:0,behavior:'smooth'});
   };
   cancelBtn.onclick=()=>admin();
-  sel.onchange=()=>cus.classList.toggle('hide',sel.value!=='__custom');
+  sel.onchange=()=>{cus.classList.toggle('hide',sel.value!=='__custom');renderCh();};
   document.getElementById('out').onclick=()=>back({n:'login'});
   ed.addEventListener('paste',e=>{
     const cd=e.clipboardData;if(!cd)return;
@@ -676,11 +762,12 @@ async function admin(){
     if(!editId){KEEP.on=document.getElementById('keep').checked;KEEP.book=book;KEEP.mode=mode;}
     pend=null;admin();
   };
+  showTab(ADMTAB);
   fill(cacheGet()||[]);
   const kp=document.getElementById('keep');kp.checked=KEEP.on;kp.onchange=()=>{KEEP.on=kp.checked;};
-  applyKeep();
+  applyKeep();renderCh();
   if(KEEP.on&&KEEP.mode==='raw'&&!editId)setMode('raw');
-  if(KEEP.on&&KEEP.book&&sel.value===KEEP.book)document.getElementById('ep').focus();
+  if(KEEP.on&&KEEP.book&&sel.value===KEEP.book&&ADMTAB==='up')document.getElementById('ep').focus();
   const renderAcc=async()=>{
     const box=document.getElementById('acclist');
     const list=await db.accounts();
@@ -716,7 +803,7 @@ async function admin(){
   renderAcc();
   const t=NAV;
   const all=await db.list(true);
-  if(t===NAV){fill(all);applyKeep();if(db.err)lib.insertAdjacentHTML('afterbegin',errBanner());}else ALL=all;
+  if(t===NAV){fill(all);applyKeep();renderCh();if(db.err)document.querySelector('.tabs').insertAdjacentHTML('afterend',errBanner());}else ALL=all;
 }
 
 // ===== 前台 =====
