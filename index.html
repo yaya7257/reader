@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>小說閱讀</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#e08a4b">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
 :root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#fdf8f0;--card:#fff;--ink:#3b3228;--sub:#8a7d6e;--line:#eadfce;--accent:#e08a4b;--ok:#6aa76a}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
@@ -521,6 +525,7 @@ const show=v=>{
   if(['front','chapters','reader'].includes(v.n)&&!ACC){login();return;}
   if((v.n==='chapters'||v.n==='reader')&&META.some(b=>b.name===v.book&&b.visible===false)){v={n:'front'};CUR=v;} // 被隱藏的書不能直接進入
   if(v.n==='admin'&&!ISADMIN){login();return;}
+  if(v.n!=='login'){try{localStorage.setItem('lastView',JSON.stringify({v,t:Date.now(),y:0}));const sp=jget('sessP');if(sp){sp.t=Date.now();localStorage.setItem('sessP',JSON.stringify(sp));}}catch(e){}} // 記住目前看的頁面，被系統關掉後重開能回來
   const m=document.getElementById('nm');if(m)m.remove();
   if(v.n==='admin')admin();
   else if(v.n==='front')front();
@@ -540,13 +545,13 @@ window.addEventListener('popstate',e=>show(e.state||{n:'login'}));
 
 // ===== 密碼頁 =====
 function login(){
-  ISADMIN=false;try{sessionStorage.removeItem('sess');}catch(e){}
+  ISADMIN=false;try{sessionStorage.removeItem('sess');localStorage.removeItem('sessP');localStorage.removeItem('lastView');}catch(e){}
   app.innerHTML=`<div class="center"><p style="color:var(--sub)">請輸入密碼</p>
   <input id="pw" type="password" inputmode="numeric" autocomplete="off" placeholder="密碼">
   <div class="err" id="err"></div><button id="go">進入</button></div>`;
   const err=m=>{document.getElementById('err').textContent=m;};
   err(LOGINMSG);LOGINMSG='';
-  const sess=(role,pw)=>{try{sessionStorage.setItem('sess',JSON.stringify({role,pw}));}catch(e){}};
+  const sess=(role,pw)=>{try{sessionStorage.setItem('sess',JSON.stringify({role,pw}));localStorage.setItem('sessP',JSON.stringify({role,pw,t:Date.now()}));}catch(e){}};
   const start=v=>{sess('reader',v);useAcc(v);FRESH=true;go({n:'front'});};
   const enterAs=(v,role)=>{if(role==='admin'){sess('admin',v);ISADMIN=true;go({n:'admin'});}else start(v);};
   const enter=async()=>{
@@ -889,32 +894,60 @@ function reader(c,book,all){
   const setDone=()=>{dn.textContent='已閱讀完畢 ✓';dn.classList.add('ok');};
   if(readSet().includes(c.id))setDone();
   dn.onclick=()=>{setDone();markRead(c.id).then(ok=>{if(!ok){const m=document.getElementById('nmsg');if(m&&t===NAV)m.textContent='⚠ 已讀狀態尚未同步到雲端，稍後會自動重試';}});};
-  db.html(c.id).then(h=>{const el=document.getElementById('ct');if(el&&t===NAV){if(h===null){el.innerHTML='<div class="muted">讀取失敗 <button class="ghost" id="rt">重試</button></div>';document.getElementById('rt').onclick=()=>reader(c,book,all);}else if(h.startsWith(RAW))mountRaw(el,h.slice(RAW.length));else el.innerHTML=clean(h);}});
+  db.html(c.id).then(h=>{const el=document.getElementById('ct');if(el&&t===NAV){if(h===null){el.innerHTML='<div class="muted">讀取失敗 <button class="ghost" id="rt">重試</button></div>';document.getElementById('rt').onclick=()=>reader(c,book,all);}else if(h.startsWith(RAW))mountRaw(el,h.slice(RAW.length));else el.innerHTML=clean(h);if(RESTORE_Y){const yy=RESTORE_Y;RESTORE_Y=0;[80,600,1800].forEach(ms=>setTimeout(()=>{if(t===NAV)window.scrollTo(0,yy);},ms));}}});
   window.scrollTo(0,0);
 }
 // 重新整理時：只重整目前這一頁，不回到密碼頁（登入狀態只保留在這個分頁，關掉就失效）
+const jget=k=>{try{return JSON.parse(localStorage.getItem(k)||'null');}catch(e){return null;}};
+let RESTORE_Y=0;
 const restore=()=>{
-  let sv=null,v=null;
+  let sv=null,v=null,cold=false;
   try{sv=JSON.parse(sessionStorage.getItem('sess')||'null');}catch(e){}
   try{v=history.state;}catch(e){}
-  if(!sv||!sv.role||!v||!v.n||v.n==='login')return false;
+  if(!sv||!sv.role||!v||!v.n||v.n==='login'){
+    // 瀏覽器或 App 被系統在背景關掉後重開：改用本機記住的登入狀態與最後看的頁面
+    const p=jget('sessP'),lv=jget('lastView');
+    const ttl=p&&p.role==='admin'?2*3600*1000:30*24*3600*1000; // 閱讀帳號 30 天、管理員 2 小時（皆從最後一次操作算起）
+    if(!p||!p.role||!lv||!lv.v||!lv.v.n||lv.v.n==='login'||Date.now()-(p.t||0)>ttl)return false;
+    sv={role:p.role,pw:p.pw};v=lv.v;cold=true;
+    try{sessionStorage.setItem('sess',JSON.stringify(sv));}catch(e){}
+  }
   if(sv.role==='admin'){if(v.n!=='admin')return false;ISADMIN=true;}
   else{if(v.n==='admin')return false;useAcc(sv.pw);}
+  const lv2=jget('lastView');
+  if(v.n==='reader'&&lv2&&lv2.v&&lv2.v.n==='reader'&&lv2.v.id===v.id)RESTORE_Y=lv2.y||0; // 回到原本捲動的位置
+  if(cold){ // 重建「上一頁」：內文 ← 話數頁 ← 書單
+    const st=v.n==='reader'?[{n:'front'},{n:'chapters',book:v.book},v]:v.n==='chapters'?[{n:'front'},v]:[v];
+    try{history.replaceState(st[0],'');for(let i=1;i<st.length;i++)history.pushState(st[i],'');}catch(e){histOK=false;}
+  }
   if(v.n==='chapters'||v.n==='reader'){
     app.innerHTML='<div class="muted">載入中…</div>';
     Promise.all([db.list(),stLoad(),db.books()]).then(r=>{ALL=r[0];if(r[2])META=r[2];show(v);});
   }else show(v);
+  // 背景確認這個帳號還在、身分沒變
+  db.accRole(sv.pw).then(r=>{
+    if(r===null)return;
+    if(r===false||r!==sv.role){ISADMIN=false;ACC=null;ST={};PEND={};LOGINMSG='此帳號已不存在或身分已變更';go({n:'login'},'replace');}
+  });
   return true;
 };
+const saveY=()=>{try{const lv=jget('lastView');if(lv&&lv.v&&lv.v.n==='reader'&&CUR&&CUR.n==='reader'){lv.y=Math.round(window.scrollY||document.documentElement.scrollTop||0);localStorage.setItem('lastView',JSON.stringify(lv));}}catch(e){}};
+let scT=0;
+addEventListener('scroll',()=>{const n=Date.now();if(n-scT<800)return;scT=n;saveY();},{passive:true});
+addEventListener('pagehide',saveY);
 const restored=restore();
 if(!restored){
   try{history.replaceState({n:'login'},'');}catch(e){histOK=false;}
   Promise.all([db.list(),stLoad(),db.books()]); // 預先載入，進入前後台時就不用等
 }
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){stFlush();if(CUR&&(CUR.n==='front'||CUR.n==='chapters'))show(CUR);}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveY();if(document.visibilityState==='visible'){stFlush();if(CUR&&(CUR.n==='front'||CUR.n==='chapters'))show(CUR);}});
 window.addEventListener('online',()=>{stFlush();});
 stFlush();
 if(!restored)login();
+</script>
+<script>
+// 讓網站可以「安裝」成 App；在 APK 內（localhost）不需要註冊
+if('serviceWorker' in navigator&&location.protocol==='https:'&&location.hostname!=='localhost'){addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
 </script>
 </body>
 </html>
