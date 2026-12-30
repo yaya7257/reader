@@ -50,14 +50,20 @@ label{font-size:14px;color:var(--sub)}
 @keyframes hl{0%{box-shadow:0 0 0 3px rgba(224,138,75,.6)}100%{box-shadow:0 0 0 3px rgba(224,138,75,0)}}
 .fabwrap{position:fixed;right:16px;bottom:calc(20px + env(safe-area-inset-bottom,0px));width:54px;height:54px;z-index:5}
 .fabwrap .fab{position:absolute;right:0;bottom:0;box-shadow:0 2px 10px rgba(0,0,0,.2)}
-.fabwrap #fm span{display:flex;align-items:center;justify-content:center;transition:transform .2s}
-.fabwrap.open #fm span{transform:rotate(90deg)}
-.fabwrap .fsub{width:48px;height:48px;right:3px;bottom:3px;opacity:0;pointer-events:none;transform:scale(.4);transition:transform .22s ease,opacity .2s ease}
+.fabwrap .fsub{width:48px;height:48px;right:3px;bottom:3px;opacity:0;pointer-events:none;transform:translate(0,0) scale(.3) rotate(-120deg);transition:transform .4s cubic-bezier(.34,1.56,.64,1),opacity .18s ease}
 .fabwrap.open .fsub{opacity:1;pointer-events:auto}
-.fabwrap.open #srt{transform:translate(-60px,0)}
-.fabwrap.open #fo{transform:translate(-21px,-56px)}
+.fabwrap.open #srt{transform:translate(-60px,0) scale(1) rotate(0);transition-delay:.03s}
+.fabwrap.open #fo{transform:translate(-21px,-56px) scale(1) rotate(0);transition-delay:.09s}
+.fabwrap .fback{width:48px;height:48px;right:3px;bottom:3px;background:#fff;border:1px solid var(--line);color:var(--ink);font-size:22px;display:flex;align-items:center;justify-content:center;transform:translateY(-66px);transition:transform .45s cubic-bezier(.34,1.8,.64,1)}
+.fabwrap.open .fback{transform:translateY(-124px)}
+.fabwrap .fback:active{transform:translateY(-66px) scale(.9)}
+.fabwrap.open .fback:active{transform:translateY(-124px) scale(.9)}
+.fabwrap #fm{transition:transform .15s ease}
+.fabwrap #fm:active{transform:scale(.9)}
+.fabwrap #fm span{display:flex;align-items:center;justify-content:center;transition:transform .4s cubic-bezier(.34,1.56,.64,1)}
+.fabwrap.open #fm span{transform:rotate(90deg)}
 .fab.sortb{background:#fff;border:1px solid var(--line);color:var(--ink);font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center}
-@media (prefers-reduced-motion:reduce){.fabwrap .fsub,.fabwrap #fm span{transition:none}}
+@media (prefers-reduced-motion:reduce){.fabwrap .fsub,.fabwrap .fback,.fabwrap #fm span{transition:none}}
 .tabs{display:flex;gap:4px;margin:8px 0 14px;border-bottom:2px solid var(--line);padding:0 2px}
 .tabs button{flex:1;position:relative;margin-bottom:-2px;background:#f1e8d9;color:var(--sub);border:1px solid var(--line);border-bottom:2px solid var(--line);border-radius:12px 12px 0 0;padding:10px 0 9px;font-size:15px}
 .tabs button.on{background:#fff;color:var(--ink);font-weight:600;border-top:3px solid var(--accent);border-bottom:2px solid #fff;padding-top:8px}
@@ -852,7 +858,7 @@ async function front(){
 function chapters(book,all,opts){
   opts=opts||{};
   const rd=readSet(),fv=favGet();let only=!!FILTER[book];
-  app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2 class="ttl">${esc(book)}</h2></div><div id="l"></div><div style="height:80px"></div><div class="fabwrap" id="fw"><button class="fab fsub sortb" id="srt" title="排序"></button><button class="fab fsub favfab" id="fo" title="只看最愛"></button><button class="fab" id="fm" title="功能" aria-expanded="false"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2.3"/><circle cx="12" cy="12" r="2.3"/><circle cx="19" cy="12" r="2.3"/></svg></span></button></div>`;
+  app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2 class="ttl">${esc(book)}</h2></div><div id="l"></div><div style="height:80px"></div><div class="fabwrap" id="fw"><button class="fab fback" id="fbk" title="回前頁">←</button><button class="fab fsub sortb" id="srt" title="排序"></button><button class="fab fsub favfab" id="fo" title="只看最愛"></button><button class="fab" id="fm" title="功能" aria-expanded="false"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2.3"/><circle cx="12" cy="12" r="2.3"/><circle cx="19" cy="12" r="2.3"/></svg></span></button></div>`;
   document.getElementById('bk').onclick=()=>back({n:'front'});
   const l=document.getElementById('l'),sb=document.getElementById('srt'),fo=document.getElementById('fo');
   const draw=()=>{
@@ -882,6 +888,7 @@ function chapters(book,all,opts){
   sb.onclick=()=>{sortDesc=!sortDesc;try{localStorage.setItem('sortDesc',sortDesc?'1':'0')}catch(e){}draw();};
   fo.onclick=()=>{only=!only;FILTER[book]=only;saveFlt();draw();};
   const fm=document.getElementById('fm'),fw=document.getElementById('fw');
+  document.getElementById('fbk').onclick=()=>back({n:'front'});
   fm.onclick=()=>{const o=fw.classList.toggle('open');fm.setAttribute('aria-expanded',String(o));};
   draw();
   if(!opts.noJump&&!SKIPJUMP){ // 話數很多時：自動捲到上次讀到的位置
