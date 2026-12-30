@@ -46,6 +46,8 @@ label{font-size:14px;color:var(--sub)}
 .big.ok{background:var(--ok)}
 .star{color:#f0b429}
 .btns{display:flex;gap:6px}
+.item.hl{animation:hl 1.8s ease}
+@keyframes hl{0%{box-shadow:0 0 0 3px rgba(224,138,75,.6)}100%{box-shadow:0 0 0 3px rgba(224,138,75,0)}}
 .fabwrap{position:fixed;right:16px;bottom:calc(20px + env(safe-area-inset-bottom,0px));width:54px;height:54px;z-index:5}
 .fabwrap .fab{position:absolute;right:0;bottom:0;box-shadow:0 2px 10px rgba(0,0,0,.2)}
 .fabwrap #fm span{display:flex;align-items:center;justify-content:center;transition:transform .2s}
@@ -521,6 +523,7 @@ const epLabel=ep=>/^[\d.\-\s]+$/.test(String(ep))?'第 '+String(ep).trim()+' 話
 
 // ===== 頁面導覽（讓手機系統的「上一頁」對應網頁內的上一頁）=====
 let ALL=[],histOK=true,NAV=0,FRESH=false,CUR=null,LOGINMSG='',ISADMIN=false;const OPEN=new Set(),KEEP={on:false,book:'',mode:'rich'},FILTER=(()=>{try{return JSON.parse(sessionStorage.getItem('flt')||'{}');}catch(e){return {};}})();
+const LASTOPEN={};let SKIPJUMP=false;
 let META=bkGet()||[];
 // 依設定排好書名順序；沒有設定過的書排在後面，預設顯示
 const orderBooks=all=>{
@@ -834,7 +837,7 @@ function renderFront(all,loading){
   books.forEach(b=>{
     const d=document.createElement('div');d.className='item';
     d.innerHTML=`<span>${esc(b)}</span><span>›</span>`;
-    d.onclick=()=>{FILTER[b]=false;saveFlt();go({n:'chapters',book:b});};l.appendChild(d);
+    d.onclick=()=>{FILTER[b]=false;saveFlt();delete LASTOPEN[b];go({n:'chapters',book:b});};l.appendChild(d);
   });
 }
 async function front(){
@@ -846,7 +849,8 @@ async function front(){
   if(t===NAV){renderFront(all);if(db.err)document.getElementById('l').insertAdjacentHTML('afterbegin',errBanner());}else ALL=all;
 }
 
-function chapters(book,all){
+function chapters(book,all,opts){
+  opts=opts||{};
   const rd=readSet(),fv=favGet();let only=!!FILTER[book];
   app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2 class="ttl">${esc(book)}</h2></div><div id="l"></div><div style="height:80px"></div><div class="fabwrap" id="fw"><button class="fab fsub sortb" id="srt" title="排序"></button><button class="fab fsub favfab" id="fo" title="只看最愛"></button><button class="fab" id="fm" title="功能" aria-expanded="false"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2.3"/><circle cx="12" cy="12" r="2.3"/><circle cx="19" cy="12" r="2.3"/></svg></span></button></div>`;
   document.getElementById('bk').onclick=()=>back({n:'front'});
@@ -861,7 +865,7 @@ function chapters(book,all){
     if(only&&!arr.length)l.innerHTML='<div class="muted">還沒有加入最愛的話數</div>';
     arr.forEach(c=>{
       const done=rd.includes(c.id);
-      const d=document.createElement('div');d.className='item'+(done?' read':'');
+      const d=document.createElement('div');d.className='item'+(done?' read':'');d.dataset.id=c.id;
       const nt=noteGet(c.id);
       d.innerHTML=`<span class="itl"><span class="tt">${esc(epLabel(c.ep))}${fv.includes(c.id)?' <span class="star">'+STAR(true)+'</span>':''}</span>${nt?`<span class="nt"><span class="ntin">${esc(nt)}</span></span>`:''}</span><span class="rt">${done?'✓ 已讀':'›'}</span>`;
       d.onclick=()=>go({n:'reader',book,id:c.id});l.appendChild(d);
@@ -880,11 +884,26 @@ function chapters(book,all){
   const fm=document.getElementById('fm'),fw=document.getElementById('fw');
   fm.onclick=()=>{const o=fw.classList.toggle('open');fm.setAttribute('aria-expanded',String(o));};
   draw();
+  if(!opts.noJump&&!SKIPJUMP){ // 話數很多時：自動捲到上次讀到的位置
+    const shown=[...l.querySelectorAll('.item')].map(x=>x.dataset.id);
+    if(shown.length>8){
+      let id=LASTOPEN[book];
+      if(!(id&&shown.includes(id))){
+        const lastRead=all.filter(c=>c.book===book).sort(sortEp).filter(c=>rd.includes(c.id)&&shown.includes(c.id)).pop();
+        id=lastRead?lastRead.id:null;
+      }
+      if(id){
+        const raf=window.requestAnimationFrame?window.requestAnimationFrame.bind(window):f=>setTimeout(f,0);
+        raf(()=>{const el=[...l.querySelectorAll('.item')].find(x=>x.dataset.id===id);if(el){el.scrollIntoView({block:'center'});el.classList.add('hl');}});
+      }
+    }
+  }
   const t=NAV,sig=a=>a.map(x=>x.id+'|'+(x.updated_at||'')).join();
-  db.list().then(fresh=>{if(t===NAV&&sig(fresh)!==sig(all)){ALL=fresh;chapters(book,fresh);}});
+  db.list().then(fresh=>{if(t===NAV&&sig(fresh)!==sig(all)){ALL=fresh;chapters(book,fresh,{noJump:true});}});
 }
 function reader(c,book,all){
   const t=NAV;
+  LASTOPEN[book]=c.id;
   app.innerHTML=`<div class="top"><button class="back" id="bk">←</button><h2 class="ttl">${esc(book)} ${esc(epLabel(c.ep))}</h2></div>
   <div class="content" id="ct">載入中…</div><button class="big" id="done">閱讀完畢</button><button class="big" id="next" style="margin-top:0">下一話 →</button><div class="err" id="nmsg" style="text-align:center"></div><div style="height:56px"></div>
   <div class="bar"><span><button class="pen" id="pn" title="備註">${PEN}</button></span><button class="circ" id="bk2">←</button><span class="no">${esc(epLabel(c.ep))}<button class="starbtn" id="fav"></button></span></div>`;
@@ -952,7 +971,7 @@ if(!restored){
   try{history.replaceState({n:'login'},'');}catch(e){histOK=false;}
   Promise.all([db.list(),stLoad(),db.books()]); // 預先載入，進入前後台時就不用等
 }
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveY();if(document.visibilityState==='visible'){stFlush();if(CUR&&(CUR.n==='front'||CUR.n==='chapters'))show(CUR);}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveY();if(document.visibilityState==='visible'){stFlush();if(CUR&&(CUR.n==='front'||CUR.n==='chapters')){const y=window.scrollY;SKIPJUMP=true;show(CUR);SKIPJUMP=false;window.scrollTo(0,y);}}});
 window.addEventListener('online',()=>{stFlush();});
 stFlush();
 if(!restored)login();
